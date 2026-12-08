@@ -1,0 +1,69 @@
+{
+  "name": "SEO Weekly: Errors",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "d044d634-8dd2-44a7-9826-8a58c1c1186c",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "fromEmail": "ejhuzaifa@gmail.com",
+        "toEmail": "ejhuzaifa@gmail.com",
+        "subject": "=SEO automation failed: {{ $json.workflow.name }}",
+        "emailFormat": "text",
+        "text": "=Node: {{ $json.execution.lastNodeExecuted }}, a new line, Error: {{ $json.execution.error.message }}, a new line, Open: {{ $json.execution.url }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        224,
+        0
+      ],
+      "id": "a0e52d6b-8881-41b0-aca2-14598073f485",
+      "name": "Send an Email",
+      "webhookId": "3e75bdaa-3286-46cb-8b2a-203a02316ec4",
+      "credentials": {
+        "smtp": {
+          "id": "rEx6htLBxPzVpkcN",
+          "name": "SMTP account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Send an Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "versionId": "d42476ac-3dc7-464f-844c-0e4a93e9e680",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "b5942ae6bd7ebf2df82226ae56fbf78c2d9280825f9f497c60e76362fe635a06"
+  },
+  "nodeGroups": [],
+  "id": "I6z7ZQomCqtboXxW",
+  "tags": []
+}

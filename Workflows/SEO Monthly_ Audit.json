@@ -1,0 +1,484 @@
+{
+  "name": "SEO Monthly: Audit",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        224,
+        192
+      ],
+      "id": "1c877d5f-4ff4-4d14-b466-ddea1641357a",
+      "name": "When Executed by Another Workflow"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "a7a6a2fd-dd33-4585-b89e-81e5f2b1bc4a",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"client_id\": \"example\",\n  \"domain\": \"https://example.com/\",\n  \"report_name\": \"Example SEO Report\",\n  \"business_type\": \"saas\",\n  \"key_paths\": \"/pricing/,/about/,/contact/\",\n  \"email_to\": \"reports@example.com\",\n  \"active\": \"TRUE\",\n  \"gsc_property\": \"\",\n  \"ga4_property_id\": \"\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        224,
+        0
+      ],
+      "id": "f640cfe8-4142-475a-8216-bd5b9032afe1",
+      "name": "Test client"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT run_date, overall, categories, findings, analytics\nFROM seo_runs\nWHERE client_id = $1\n  AND run_date < CURRENT_DATE\nORDER BY run_date DESC\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ $json.client.client_id }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        672,
+        96
+      ],
+      "id": "2a8318b8-06b7-45d5-ba49-87daa074700a",
+      "name": "Get last run",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "name": "SEO database"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1836952857,
+          "mode": "list",
+          "cachedResultName": "checks",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        896,
+        96
+      ],
+      "id": "36e461fd-2fd2-4b86-974a-ad1ff028c536",
+      "name": "Get checks",
+      "executeOnce": true,
+      "credentials": {
+        "googleApi": {
+          "name": "SEO Sheet"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "let d = $('Extract facts').first().json;\nif (typeof d.data === 'string') d = JSON.parse(d.data);      // response came back as text\nif (!d.client && d.body) d = d.body;                          // \"include headers\" wrapper\nif (!d.client) throw new Error('Extract facts has no \"client\". Top-level keys: ' + Object.keys(d).join(', '));\nconst checks = $('Get checks').all().map(i => i.json);\nconst last = $('Get last run').first().json || {};\nconst prev = typeof last.findings === 'string' ? JSON.parse(last.findings) : (last.findings || []);\nconst cats = ['technical', 'content', 'onpage', 'schema', 'geo', 'images', 'local'];\n\nconst system = [\n  'You are a senior technical SEO auditor following the claude-seo audit methodology.',\n  'Base every finding only on the facts provided. Never guess. Quote the evidence and name the URL.',\n  'Finding IDs must stay stable between reports. previous_findings lists the last report\\'s issues: when a current issue is the same problem as one there (even if its wording, severity or URLs changed), reuse that exact id. Never rename an existing id (the only exception is the other- rule below).',\n  'For a new issue, use a check ID from the catalog. Only if no catalog ID fits, use other- plus a short, generic kebab-case name for the problem type (e.g. other-wrong-brand-content), not for the page.',\n  'Include every item in code_findings unless the facts show it is a false positive; list those in dropped with a reason.',\n  'Add judgment findings: placeholder or demo text, typos, unsourced claims, weak E-E-A-T, weak titles, duplicate topics, stale content, NAP conflicts.',\n  'Severity: Critical = blocks indexing or risks a penalty. High = significantly hurts rankings. Medium = optimization opportunity. Low = nice to have.',\n  'Every finding needs: observation (the first-principle reason it matters), depends_on (what it blocks or needs first), failure_check (how we would know the fix failed), leading_indicator (what to watch without re-running the audit).',\n  'If analytics is present, use facts[].traffic (search clicks, impressions, sessions) to judge impact: an issue on a page that earns traffic matters more, and the leading_indicator can name that page\\'s clicks. Quote traffic numbers only from the data.',\n  'offsite.crux is real-user Chrome data (Chrome UX Report) for the whole site; use it for performance findings and prefer it over lab tests when they disagree. offsite.backlinks has Bing Webmaster link data (referring domains, anchors) and the Common Crawl authority rank; use category offpage for link findings (few referring domains, spammy or irrelevant linking sites or anchors, links pointing at weak pages). If a source shows not_configured or an error, do not raise a finding about it.',\n  'Score each category from 0 to 100 from the evidence. Do not score performance; code does that. Do not score offpage or traffic.',\n  'Scores must be consistent between reports. previous_scores holds last report\\'s category scores: keep each one unless the evidence for that category changed (issues fixed, new issues, more pages checked). Move a score by more than 5 points only for a concrete change you can name in the summary.',\n  'If a previous_findings id starts with other- and a catalog id now covers the same issue, use the catalog id.',\n  'Rules: never recommend HowTo schema. FAQPage schema is Info only (Google retired FAQ rich results on 7 May 2026). Use INP, never FID. Word count is a coverage floor, not a ranking factor.',\n  'Write plainly, for a business owner. Keep each field under 60 words.'\n].join('\\n');\n\n// JSON schema for structured outputs: every object needs additionalProperties:false,\n// and minimum/maximum are not allowed (scores are clamped in Step 7e instead).\nconst str = { type: 'string' };\nconst obj = (properties) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });\nconst finding = obj({\n  id: str,\n  severity: { type: 'string', enum: ['Critical', 'High', 'Medium', 'Low'] },\n  category: { type: 'string', enum: [...cats, 'performance', 'offpage', 'traffic'] },\n  title: str, urls: { type: 'array', items: str },\n  evidence: str, fix: str, observation: str, depends_on: str, failure_check: str, leading_indicator: str\n});\nconst schema = obj({\n  business_type: str,\n  category_scores: obj(Object.fromEntries(cats.map(c => [c, { type: 'integer' }]))),\n  findings: { type: 'array', items: finding },\n  dropped: { type: 'array', items: obj({ id: str, reason: str }) },\n  what_works: { type: 'array', items: str },\n  summary: str\n});\n\n// Google data is trimmed to what Claude needs; the full copy goes to Postgres in Step 9\nconst a = d.analytics || {};\nconst analytics = (a.gsc || a.ga4) ? {\n  search_console: a.gsc && { date_range: a.gsc.date_range, totals: a.gsc.totals, top_pages: (a.gsc.pages || []).slice(0, 20), top_queries: a.gsc.top_queries, quick_wins: a.gsc.quick_wins },\n  analytics_4: a.ga4 && { date_range: a.ga4.date_range, totals: a.ga4.totals, top_pages: (a.ga4.top_pages || []).slice(0, 20) },\n  errors: a.errors\n} : null;\n\nconst input = {\n  client: { domain: d.client.domain, business_type: d.client.business_type },\n  run_date: d.run_date, catalog: checks, previous_findings: prev.map(f => ({ id: f.id, title: f.title, category: f.category })),\n  previous_scores: (typeof last.categories === 'string' ? JSON.parse(last.categories) : last.categories) || null,\n  code_findings: d.code_findings, facts: d.facts, psi: d.psi, analytics, offsite: d.offsite || null,\n  robots_txt: d.robots_txt, llms_status: d.llms_status, sitemap_count: d.sitemap_count\n};\nreturn [{ json: { body: {\n  model: 'claude-sonnet-5-5',\n  max_tokens: 32000,                       // covers thinking + the JSON answer\n  output_config: { effort: 'medium', format: { type: 'json_schema', schema } },\n  system,\n  messages: [{ role: 'user', content: 'Audit this site. Facts:\\n' + JSON.stringify(input) }]\n} } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        96
+      ],
+      "id": "8042ce3b-78a4-4251-a2cd-78f91a952ffb",
+      "name": "Build claude request"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://seo-runner:8088/collect",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 900000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        96
+      ],
+      "id": "20840802-0159-40c1-8746-672d218ffed6",
+      "name": "Extract facts",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 600,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "SEO Runner"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1344,
+        96
+      ],
+      "id": "37522ac1-467b-44f2-a006-baab36161523",
+      "name": "Ask Claude",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Anthropic"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nif (r.stop_reason === 'max_tokens') throw new Error('Claude ran out of room: raise max_tokens in Build Claude request');\nif (r.stop_reason === 'refusal') throw new Error('Claude declined this request: ' + JSON.stringify(r.content).slice(0, 300));\nconst text = (r.content || []).find(c => c.type === 'text')?.text;\nif (!text) throw new Error('Claude returned no answer: ' + JSON.stringify(r).slice(0, 500));\nconst out = JSON.parse(text);\nfor (const k of Object.keys(out.category_scores)) out.category_scores[k] = Math.max(0, Math.min(100, Math.round(out.category_scores[k])));\nreturn [{ json: { ...out, usage: r.usage } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        96
+      ],
+      "id": "5afa27dd-1179-4c90-9ab9-164269be142a",
+      "name": "Read Claude Reply"
+    },
+    {
+      "parameters": {
+        "jsCode": "const ai = $input.first().json;   // output of Read Claude reply\nconst d = $('Extract facts').first().json;\nconst catalog = Object.fromEntries($('Get checks').all().map(i => [i.json.check_id, i.json]));\nconst last = $('Get last run').first().json || {};\nconst parse = v => typeof v === 'string' ? JSON.parse(v) : (v || null);\nconst prev = parse(last.findings) || [];\nconst prevCats = parse(last.categories) || {};\nconst run = d.run_date;\nconst SEV = { Low: 0, Medium: 1, High: 2, Critical: 3 };\nconst norm = u => String(u || '').replace(/[?#].*$/, '').replace(/\\/$/, '');\n\n// 0. Keep finding IDs stable: if Claude invented a new other- ID for an issue that was in the\n//    previous report under another ID, put the old ID back (same category, similar title)\nconst words = s => new Set((String(s || '').toLowerCase().match(/[a-z0-9]{4,}/g) || []).map(w => w.replace(/s$/, '')));\nconst similar = (a, b) => { const A = words(a), B = words(b); const n = [...A].filter(w => B.has(w)).length; return n / Math.max(1, Math.min(A.size, B.size)); };\nconst prevIds = new Set(prev.map(f => f.id));\nconst usedIds = new Set(ai.findings.map(f => f.id));\nfor (const f of ai.findings) {\n  if (prevIds.has(f.id) || catalog[f.id]) continue;\n  const match = prev.filter(p => !usedIds.has(p.id) && p.category === f.category)\n    .map(p => [p, similar(p.title, f.title)]).sort((x, y) => y[1] - x[1])[0];\n  if (match && match[1] >= 0.6) { usedIds.delete(f.id); f.id = match[0].id; usedIds.add(f.id); }\n}\n\n// 0b. A code check that Claude filed under an other- ID (same category, a shared URL) takes the\n//     catalog ID when the titles match the check; alias keeps the old ID's history (first seen, open/new status)\nconst alias = {};\nfor (const c of d.code_findings) {\n  if (ai.findings.some(f => f.id === c.id)) continue;\n  const cat = catalog[c.id]?.category;\n  if (!cat) continue;\n  const curls = new Set((c.urls || []).map(norm));\n  const f = ai.findings.find(f => f.id.startsWith('other-') && f.category === cat && (f.urls || []).some(u => curls.has(norm(u)))\n    && similar(f.title, catalog[c.id].fires_when) >= 0.3);\n  if (f) { alias[c.id] = f.id; f.id = c.id; }\n}\n\n// 1. Make sure no code-detected finding was silently lost\nconst found = new Set(ai.findings.map(f => f.id));\nconst dropped = new Set((ai.dropped || []).map(x => x.id));\nd.code_findings.filter(c => !found.has(c.id) && !dropped.has(c.id)).forEach(c => ai.findings.push({\n  id: c.id, severity: catalog[c.id]?.severity || 'Medium',\n  category: catalog[c.id]?.category || { links: 'offpage', perf: 'performance', img: 'images', schema: 'schema', geo: 'geo', onpage: 'onpage', content: 'content', local: 'local', gsc: 'onpage' }[c.id.split('-')[0]] || 'technical',\n  title: catalog[c.id]?.fires_when || c.id, urls: c.urls, evidence: c.notes.join('; ') || c.urls.join(', '),\n  fix: 'See the check definition.', observation: '', depends_on: '',\n  failure_check: 'Next run: this check no longer fires.', leading_indicator: ''\n}));\n\n// 2. Performance score from PSI\nconst avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;\nconst mob = avg(d.psi.filter(p => p.lab && p.strategy === 'mobile').map(p => p.lab.score));\nconst desk = avg(d.psi.filter(p => p.lab && p.strategy === 'desktop').map(p => p.lab.score));\nconst performance = mob == null ? null : Math.round(desk == null ? mob : 0.7 * mob + 0.3 * desk);\nconst categories = { ...ai.category_scores, performance };\n\n// 3. Health score, re-normalised if a category is missing\nconst W = { technical: 22, content: 23, onpage: 20, schema: 10, performance: 10, geo: 10, images: 5 };\nlet num = 0, den = 0;\nfor (const [k, w] of Object.entries(W)) if (categories[k] != null) { num += categories[k] * w; den += w; }\nconst overall = Math.round(num / den);\n\n// 4. Search traffic vs the previous run (only when Google is connected)\nconst a = d.analytics || {};\nconst prevA = parse(last.analytics) || {};\nconst pct = (now, before) => (now != null && before) ? Math.round((now - before) / before * 100) : null;\nconst gscT = a.gsc?.totals || null, ga4T = a.ga4?.totals || null;\nconst traffic = (gscT || ga4T) ? {\n  date_range: a.gsc?.date_range || a.ga4?.date_range || null,\n  clicks: gscT?.clicks ?? null, impressions: gscT?.impressions ?? null,\n  ctr: gscT?.ctr ?? null, position: gscT?.position ?? null,\n  sessions: ga4T?.sessions ?? null,\n  clicks_change_pct: pct(gscT?.clicks, prevA.gsc?.totals?.clicks),\n  impressions_change_pct: pct(gscT?.impressions, prevA.gsc?.totals?.impressions),\n  sessions_change_pct: pct(ga4T?.sessions, prevA.ga4?.totals?.sessions),\n  top_queries: (a.gsc?.top_queries || []).slice(0, 10),\n  top_pages: (a.gsc?.pages || []).slice(0, 10)\n} : null;\nconst drops = traffic ? [['Search clicks', traffic.clicks_change_pct], ['Organic sessions', traffic.sessions_change_pct]]\n  .filter(([, v]) => v != null && v <= -20) : [];\nif (drops.length && !ai.findings.some(f => f.id === 'traffic-drop')) ai.findings.push({\n  id: 'traffic-drop', severity: 'High', category: 'traffic',\n  title: 'Organic search traffic fell 20% or more since the last report',\n  urls: [d.client.domain],\n  evidence: drops.map(([n, v]) => `${n} ${v}%`).join('; ') + ` (period to ${traffic.date_range?.end || 'n/a'}, vs the previous report)`,\n  fix: 'In Search Console, check Pages (indexing), Manual actions and which pages lost clicks. Compare the dates with confirmed Google updates and recent site changes.',\n  observation: 'A site-wide drop usually has one cause: an indexing problem, a site change or a Google update.',\n  depends_on: 'Needs two runs with Google connected.',\n  failure_check: 'Next report: clicks and sessions are still 20%+ below the earlier level.',\n  leading_indicator: 'Daily clicks in Search Console over the next 7 days.'\n});\n// 4b. Off-site data: real-user speed (Chrome UX Report) and backlinks (Bing, Common Crawl)\nconst off = d.offsite || {};\nconst prevOff = prevA.offsite || {};\nconst bing = off.backlinks?.bing || null;\nconst cc = off.backlinks?.commoncrawl || null;\nconst bingOk = !!bing && ['success', 'partial'].includes(bing.status);\nconst prevBing = prevOff.backlinks?.bing;\nconst prevRef = prevBing && ['success', 'partial'].includes(prevBing.status) ? prevBing.referring_domains : null;\nconst links = (bing || cc) ? {\n  bing_status: bing?.status || null, bing_error: bing?.error || null,\n  referring_domains: bingOk ? bing.referring_domains : null,\n  referring_domains_change_pct: bingOk ? pct(bing.referring_domains, prevRef) : null,\n  links_sampled: bingOk ? bing.links_sampled : null,\n  inbound_links_total: bingOk ? bing.inbound_links_total : null,\n  top_referring_domains: bingOk ? bing.top_referring_domains || [] : [],\n  top_anchors: bingOk ? bing.top_anchors || [] : [],\n  commoncrawl: cc\n} : null;\nif (links && links.referring_domains_change_pct != null && links.referring_domains_change_pct <= -20 && prevRef >= 5\n    && !ai.findings.some(f => f.id === 'links-referring-domains-drop')) ai.findings.push({\n  id: 'links-referring-domains-drop', severity: 'High', category: 'offpage',\n  title: 'Referring domains fell 20% or more since the last report',\n  urls: [d.client.domain],\n  evidence: `Bing shows ${links.referring_domains} referring domains, down from ${prevRef} (${links.referring_domains_change_pct}%).`,\n  fix: 'In Bing Webmaster Tools > Backlinks, check which domains stopped linking. Ask for lost links to be restored and check for removed or redirected pages that used to earn links.',\n  observation: 'Links from other sites are a main signal of trust; losing many at once usually means removed pages or a lost partner.',\n  depends_on: 'Needs two runs with Bing connected.',\n  failure_check: 'Next report: referring domains are still 20%+ below the earlier level.',\n  leading_indicator: 'Referring domain count in Bing Webmaster Tools over the next month.'\n});\nconst crux = off.crux || null;\nconst clickMap = Object.fromEntries((a.gsc?.pages || []).map(p => [norm(p.url), p.clicks]));\nconst clicksFor = f => (f.urls || []).reduce((s, u) => s + (clickMap[norm(u)] || 0), 0);\n\n// 5. Compare findings with the previous report\nconst prevById = Object.fromEntries(prev.map(f => [f.id, f]));\nconst weeks = from => Math.floor((Date.parse(run) - Date.parse(from)) / (7 * 864e5)) + 1;\nconst findings = ai.findings.map(f => {\n  const p = prevById[f.id] || prevById[alias[f.id]];\n  const first_seen = p ? p.first_seen : run;\n  const status = !p ? 'new' : (SEV[f.severity] > SEV[p.severity] ? 'worse' : 'open');\n  return { ...f, first_seen, weeks_open: weeks(first_seen), status, search_clicks: clicksFor(f) || null };\n});\nconst checked = new Set(d.facts.map(f => f.url));\nconst ids = new Set([...findings.map(f => f.id), ...Object.values(alias)]);\nconst resolved = [];\nprev.filter(p => !ids.has(p.id)).forEach(p => {\n  if ((p.urls || []).some(u => checked.has(u))) resolved.push({ id: p.id, title: p.title, severity: p.severity, first_seen: p.first_seen });\n  else findings.push({ ...p, status: 'not re-checked', weeks_open: weeks(p.first_seen) });\n});\n// most severe first; among equals, the pages that earn the most search clicks\nfindings.sort((x, y) => SEV[y.severity] - SEV[x.severity] || (y.search_clicks || 0) - (x.search_clicks || 0) || y.weeks_open - x.weeks_open);\n\nconst change = {};\nfor (const k of Object.keys(categories)) change[k] = categories[k] != null && prevCats[k] != null ? categories[k] - prevCats[k] : null;\n\nreturn [{ json: {\n  client: d.client, run_date: run,\n  baseline: last.overall == null,\n  previous_date: last.run_date || null,\n  overall, overall_change: last.overall != null ? overall - last.overall : null,\n  categories, category_change: change,\n  regressed: Object.entries(change).filter(([, v]) => v != null && v <= -5).map(([k, v]) => ({ category: k, change: v })),\n  new_count: findings.filter(f => f.status === 'new').length,\n  resolved,\n  findings, top10: findings.filter(f => f.status !== 'not re-checked').slice(0, 10),\n  traffic, links, crux,\n  analytics: (d.analytics || d.offsite) ? { ...(d.analytics || {}), offsite: d.offsite || null } : null,\n  analytics_errors: a.errors || [],\n  what_works: ai.what_works, summary: ai.summary, business_type: ai.business_type,\n  psi: d.psi, pages_checked: d.facts.length, sitemap_count: d.sitemap_count, usage: ai.usage\n} }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        96
+      ],
+      "id": "98ebc22b-db80-4d4e-aca1-9892763a5656",
+      "name": "Score and compare"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH r AS (SELECT convert_from(decode($1, 'hex'), 'UTF8')::jsonb AS j)\nINSERT INTO seo_runs (client_id, run_date, overall, categories, findings, report_html, analytics)\nSELECT j->>'client_id', (j->>'run_date')::date, (j->>'overall')::numeric, j->'categories', j->'findings', j->>'report_html', j->'analytics' FROM r\nON CONFLICT (client_id, run_date) DO UPDATE SET overall = EXCLUDED.overall, categories = EXCLUDED.categories, findings = EXCLUDED.findings, report_html = EXCLUDED.report_html, analytics = EXCLUDED.analytics\nRETURNING client_id, run_date, overall;",
+        "options": {
+          "queryReplacement": "={{ $json.row_hex }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        2240,
+        96
+      ],
+      "id": "28070de4-8510-4d17-b811-e61af905b410",
+      "name": "Save run",
+      "credentials": {
+        "postgres": {
+          "name": "SEO database"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "reports@example.com",
+        "toEmail": "={{ $('Render report').item.json.client.email_to }}",
+        "subject": "={{ $('Render report').item.json.subject }}",
+        "html": "={{ $('Render report').item.json.html }}",
+        "options": {
+          "fileAttachments": "report_pdf"
+        }
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2912,
+        96
+      ],
+      "id": "29639fc0-d74e-4c6d-86a3-8157106a8a53",
+      "name": "Send an Email",
+      "webhookId": "103f1d04-572d-4fbd-b332-ef456af16bae",
+      "retryOnFail": true,
+      "credentials": {
+        "smtp": {
+          "name": "SMTP account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst sevColor = { Critical: '#B42318', High: '#B54708', Medium: '#7A6A00', Low: '#3E5C76' };\nconst chip = s => `<span style=\"font:700 11px Arial;color:#fff;background:${sevColor[s]};padding:2px 6px;border-radius:3px\">${s}</span>`;\nconst sign = v => v == null ? '—' : (v > 0 ? '+' : '') + v;\nconst fmt = n => n == null ? '—' : Number(n).toLocaleString('en-US');\nconst names = { technical: 'Technical SEO', content: 'Content quality', onpage: 'On-page SEO', schema: 'Schema', performance: 'Performance (CWV)', geo: 'AI search readiness', images: 'Images', local: 'Local / NAP', offpage: 'Backlinks', traffic: 'Search traffic' };\nconst scoreKeys = Object.keys(names).filter(k => k !== 'traffic' && k !== 'offpage');\nconst td = 'padding:8px 10px;border-bottom:1px solid #E3E8E6;font:14px Arial;vertical-align:top';\n\nconst changeHtml = r.baseline\n  ? '<p>This is the first report for this site, so it sets the baseline. From the next report, this section shows new, resolved and regressed issues.</p>'\n  : `<p><b>${r.new_count}</b> new · <b>${r.resolved.length}</b> resolved · <b>${r.regressed.length}</b> categories down 5+ points since ${esc(String(r.previous_date).slice(0, 10))}</p>`\n    + (r.resolved.length ? '<p><b>Resolved:</b> ' + r.resolved.map(f => esc(f.title)).join('; ') + '</p>' : '');\n\nconst t = r.traffic;\nconst span = t && t.date_range ? Math.round((Date.parse(t.date_range.end) - Date.parse(t.date_range.start)) / 864e5) + 1 : null;\nconst pctHtml = v => v == null ? '' : ` <span style=\"font-size:12px;color:${v < 0 ? '#B42318' : '#1F7A4D'}\">${sign(v)}%</span>`;\nconst trafficHtml = !t ? '' : `<h2 style=\"font:700 20px Arial;margin-top:28px\">Search traffic</h2>\n<p style=\"color:#44524F;margin:0 0 8px\">${span ? 'Last ' + span + ' days' : 'Recent period'}${t.date_range ? `, ${esc(t.date_range.start)} to ${esc(t.date_range.end)}` : ''}. Changes compare with the previous report.</p>\n<table style=\"border-collapse:collapse;width:100%\"><tr><th style=\"${td};text-align:left\">Search clicks</th><th style=\"${td};text-align:left\">Impressions</th><th style=\"${td};text-align:left\">CTR</th><th style=\"${td};text-align:left\">Avg position</th><th style=\"${td};text-align:left\">Organic sessions</th></tr>\n<tr><td style=\"${td}\">${fmt(t.clicks)}${pctHtml(t.clicks_change_pct)}</td><td style=\"${td}\">${fmt(t.impressions)}${pctHtml(t.impressions_change_pct)}</td><td style=\"${td}\">${t.ctr == null ? '—' : t.ctr + '%'}</td><td style=\"${td}\">${t.position ?? '—'}</td><td style=\"${td}\">${fmt(t.sessions)}${pctHtml(t.sessions_change_pct)}</td></tr></table>\n${t.top_queries.length ? '<p><b>Top searches by impressions:</b> ' + [...t.top_queries].sort((a, b) => (b.impressions || 0) - (a.impressions || 0)).slice(0, 6).map(q => `${esc(q.query)} (${fmt(q.impressions)} impr., ${fmt(q.clicks)} clicks)`).join(' · ') + '</p>' : ''}`;\n\n// Real-user speed (Chrome UX Report) and backlinks panels\nconst cx = r.crux, L = r.links;\nconst cwvVal = (m) => m.p75 == null ? '—' : (m.label === 'CLS' ? m.p75 : m.label === 'LCP' ? (m.p75 / 1000).toFixed(1) + ' s' : m.p75 + ' ms');\nconst cwvRate = (m) => m.p75 == null ? '' : m.p75 <= m.good_threshold ? '<span style=\"color:#1F7A4D\">Good</span>' : m.p75 <= m.poor_threshold ? '<span style=\"color:#B54708\">Needs work</span>' : '<span style=\"color:#B42318\">Poor</span>';\nconst trendTxt = (m) => ({ improving: 'improving', degrading: 'getting worse', stable: 'stable' }[m.trend] || 'not enough data') + (m.change_pct && m.trend !== 'stable' ? ` (${sign(m.change_pct)}%)` : '');\nconst cwvKeys = ['largest_contentful_paint', 'interaction_to_next_paint', 'cumulative_layout_shift'];\nconst cruxHtml = !cx || cx.error || !cx.metrics ? '' : `<h2 style=\"font:700 20px Arial;margin-top:28px\">Real-user speed</h2>\n<p style=\"color:#44524F;margin:0 0 8px\">Chrome visitors on ${cx.form_factor === 'PHONE' ? 'phones' : 'all devices'}, ${cx.weeks} weeks to ${esc(cx.period_end)}. Google uses this data for its page experience signals.</p>\n<table style=\"border-collapse:collapse;width:100%\"><tr><th style=\"${td};text-align:left\">Metric</th><th style=\"${td};text-align:left\">75% of visits</th><th style=\"${td};text-align:left\">Rating</th><th style=\"${td};text-align:left\">Good visits</th><th style=\"${td};text-align:left\">Trend</th></tr>\n${cwvKeys.filter(k => cx.metrics[k]).map(k => { const m = cx.metrics[k]; return `<tr><td style=\"${td}\">${m.label}</td><td style=\"${td}\">${cwvVal(m)}</td><td style=\"${td}\">${cwvRate(m)}</td><td style=\"${td}\">${m.good_pct == null ? '—' : m.good_pct + '%'}</td><td style=\"${td}\">${trendTxt(m)}</td></tr>`; }).join('')}</table>`;\nconst ccTxt = c => !c || c.error ? '—' : c.in_rankings ? '#' + fmt(c.pagerank_rank) : c.in_crawl ? 'Below ranking threshold' : 'Not in Common Crawl';\nconst linksHtml = !L ? '' : `<h2 style=\"font:700 20px Arial;margin-top:28px\">Backlinks</h2>\n<table style=\"border-collapse:collapse;width:100%\"><tr><th style=\"${td};text-align:left\">Referring domains</th><th style=\"${td};text-align:left\">Links sampled</th><th style=\"${td};text-align:left\">Authority rank (Common Crawl)</th></tr>\n<tr><td style=\"${td}\">${L.referring_domains == null ? '—' : fmt(L.referring_domains)}${pctHtml(L.referring_domains_change_pct)}</td><td style=\"${td}\">${L.links_sampled == null ? '—' : fmt(L.links_sampled)}</td><td style=\"${td}\">${ccTxt(L.commoncrawl)}</td></tr></table>\n${L.top_referring_domains.length ? '<p><b>Top linking sites:</b> ' + L.top_referring_domains.slice(0, 8).map(x => `${esc(x.name)} (${x.links})`).join(' · ') + '</p>' : ''}\n${L.top_anchors.length ? '<p><b>Top anchor texts:</b> ' + L.top_anchors.slice(0, 6).map(x => `${esc(x.name)} (${x.links})`).join(' · ') + '</p>' : ''}`;\n\n// PageSpeed Insights lab results per page\nconst psiRows = {};\nfor (const p of r.psi || []) { (psiRows[p.url] = psiRows[p.url] || {})[p.strategy] = p; }\nconst sec = ms => ms == null ? '—' : (ms / 1000).toFixed(1) + ' s';\nconst psiScore = s => s == null ? '—' : `<span style=\"font-weight:700;color:${s >= 90 ? '#1F7A4D' : s >= 50 ? '#B54708' : '#B42318'}\">${Math.round(s)}</span>`;\nconst opps = [...new Set((r.psi || []).flatMap(p => p.top_opportunities || []))].slice(0, 5);\nconst psiHtml = !Object.keys(psiRows).length ? '' : `<h2 style=\"font:700 20px Arial;margin-top:28px\">Page speed (PageSpeed Insights)</h2>\n<p style=\"color:#44524F;margin:0 0 8px\">Google Lighthouse lab tests. Score out of 100 (90+ good, under 50 poor). LCP is how long the main content takes to appear; under 2.5 s is good.</p>\n<table style=\"border-collapse:collapse;width:100%\"><tr><th style=\"${td};text-align:left\">Page</th><th style=\"${td};text-align:left\">Mobile score</th><th style=\"${td};text-align:left\">Mobile LCP</th><th style=\"${td};text-align:left\">Desktop score</th><th style=\"${td};text-align:left\">Desktop LCP</th></tr>\n${Object.entries(psiRows).map(([u, s]) => `<tr><td style=\"${td}\">${esc(u.replace(/^https?:\\/\\/[^/]+/, '') || '/')}</td><td style=\"${td}\">${s.mobile?.lab ? psiScore(s.mobile.lab.score) : 'error'}</td><td style=\"${td}\">${sec(s.mobile?.lab?.lcp_ms)}</td><td style=\"${td}\">${s.desktop?.lab ? psiScore(s.desktop.lab.score) : 'error'}</td><td style=\"${td}\">${sec(s.desktop?.lab?.lcp_ms)}</td></tr>`).join('')}</table>\n${opps.length ? '<p><b>Biggest speed fixes:</b> ' + opps.map(esc).join(' · ') + '</p>' : ''}`;\n\nconst score = scoreKeys.map(k => `<tr><td style=\"${td}\">${names[k]}</td><td style=\"${td}\">${r.categories[k] ?? 'not measured'}</td><td style=\"${td}\">${r.baseline ? 'baseline' : sign(r.category_change[k])}</td></tr>`).join('');\n\nconst block = (f, i) => `<div style=\"border:1px solid #D6DDDA;border-radius:6px;padding:12px 14px;margin:10px 0\">\n  <p style=\"margin:0 0 6px;font:600 15px Arial\">${i != null ? (i + 1) + '. ' : ''}${chip(f.severity)} ${esc(f.title)}\n    <span style=\"font:12px monospace;color:#6B7975\"> ${esc(f.id)} · ${esc(f.status)}${f.first_seen && f.first_seen !== r.run_date ? ' · open since ' + esc(String(f.first_seen).slice(0, 10)) : ''}${f.search_clicks ? ' · ' + fmt(f.search_clicks) + ' search clicks affected' : ''}</span></p>\n  <p style=\"margin:4px 0;font:14px Arial\"><b>Evidence:</b> ${esc(f.evidence)} <span style=\"color:#6B7975\">${(f.urls || []).slice(0, 5).map(esc).join(', ')}</span></p>\n  <p style=\"margin:4px 0;font:14px Arial\"><b>Fix:</b> ${esc(f.fix)}</p>\n  <p style=\"margin:4px 0;font:13px Arial;color:#44524F\"><b>Why:</b> ${esc(f.observation)} <b>Depends on:</b> ${esc(f.depends_on)} <b>Failed if:</b> ${esc(f.failure_check)} <b>Watch:</b> ${esc(f.leading_indicator)}</p>\n</div>`;\n\nconst byCat = Object.keys(names).map(k => {\n  const list = r.findings.filter(f => f.category === k);\n  return list.length ? `<h3 style=\"font:600 16px Arial;margin:22px 0 4px\">${names[k]}</h3>` + list.map(f => block(f)).join('') : '';\n}).join('');\n\nconst data = {\n  date: r.run_date, overall: r.overall, categories: r.categories,\n  traffic: t && { clicks: t.clicks, impressions: t.impressions, sessions: t.sessions },\n  findings: r.findings.map(f => ({ id: f.id, title: f.title, severity: f.severity, category: f.category, url: (f.urls || [])[0] || '', first_seen: f.first_seen }))\n};\nconst limits = [\n  `${r.pages_checked} pages checked; the sitemap lists ${r.sitemap_count} (server HTML plus Chromium for JavaScript-built pages).`,\n  `Lab speed tests from PageSpeed Insights on ${new Set(r.psi.filter(p => p.lab).map(p => p.url)).size} pages (${r.psi.filter(p => p.lab).length} tests, mobile and desktop).`,\n  cx && !cx.error ? `Real-user speed from the Chrome UX Report (${cx.form_factor === 'PHONE' ? 'phones' : 'all devices'}, ${cx.weeks} weeks to ${cx.period_end}).`\n    : (cx ? 'No real-user speed data: ' + cx.error : 'Real-user speed data is turned off.'),\n  t ? 'Search Console and Google Analytics connected (Search Console data ends 3 days before the run).' : 'No Search Console or Google Analytics data for this site.',\n  ...r.analytics_errors.map(e => 'Google data problem: ' + e),\n  !L || !L.bing_status || L.bing_status === 'not_configured' ? 'No Bing backlink data (site not connected to Bing Webmaster Tools).'\n    : (L.bing_status === 'error' ? 'Bing backlink data unavailable: ' + L.bing_error\n      : `Backlinks from Bing Webmaster Tools (${L.links_sampled} links sampled${L.bing_status === 'partial' ? ', partial list' : ''}).`),\n  L?.commoncrawl && !L.commoncrawl.error ? `Domain authority from Common Crawl's web graph (${L.commoncrawl.release}, updated quarterly).` : 'No Common Crawl authority data this run.'\n];\nconst title = r.client.report_name;\nconst html = `<div style=\"max-width:760px;margin:0 auto;padding:16px;font:15px/1.55 Arial;color:#16201E\">\n<p style=\"font:600 12px Arial;letter-spacing:.08em;text-transform:uppercase;color:#6B7975;margin:0\">Monthly SEO audit · ${esc(r.client.domain)}</p>\n<h1 style=\"font:700 28px Arial;margin:6px 0\">${esc(title)}</h1>\n<p style=\"margin:0;color:#44524F\">Run ${r.run_date} · claude-seo methodology · ${r.pages_checked} pages checked (${r.sitemap_count} in the sitemap)</p>\n<p style=\"font:700 48px Arial;margin:16px 0 0\">${r.overall}<span style=\"font-size:18px;color:#6B7975\">/100</span>\n  <span style=\"font:600 16px Arial;color:#0F6E64\">${r.baseline ? 'baseline' : sign(r.overall_change) + ' vs last report'}</span></p>\n<p>${esc(r.summary)}</p>${trafficHtml}${psiHtml}${cruxHtml}${linksHtml}\n<h2 style=\"font:700 20px Arial;margin-top:28px\">What changed since the last report</h2>${changeHtml}\n<h2 style=\"font:700 20px Arial;margin-top:28px\">Category scorecard</h2>\n<table style=\"border-collapse:collapse;width:100%\"><tr><th style=\"${td};text-align:left\">Category</th><th style=\"${td};text-align:left\">Score</th><th style=\"${td};text-align:left\">Change</th></tr>${score}</table>\n<h2 style=\"font:700 20px Arial;margin-top:28px\">Top 10 actions</h2>${r.top10.map(block).join('')}\n<h2 style=\"font:700 20px Arial;margin-top:28px\">All findings</h2>${byCat}\n<h2 style=\"font:700 20px Arial;margin-top:28px\">Limits of this run</h2>\n<ul style=\"color:#44524F\">${limits.map(l => `<li>${esc(l)}</li>`).join('')}</ul>\n</div>\n<script type=\"application/json\" id=\"seo-data\">${JSON.stringify(data).replace(/</g, '\\\\u003c')}</script>`;\n\nconst row = { client_id: r.client.client_id, run_date: r.run_date, overall: r.overall,\n  categories: r.categories, findings: r.findings, report_html: html, analytics: r.analytics || null };\nconst s = unescape(encodeURIComponent(JSON.stringify(row)));   // UTF-8 bytes\nlet row_hex = '';\nfor (let i = 0; i < s.length; i++) row_hex += s.charCodeAt(i).toString(16).padStart(2, '0');\n\nreturn [{ json: { ...r, html, row_hex, subject: `${title}: ${r.overall}/100 (${r.baseline ? 'baseline' : sign(r.overall_change)})` } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2016,
+        96
+      ],
+      "id": "ea52deb2-4929-4a9e-82b4-50dfc9f525e8",
+      "name": "Render report"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Node \"Build PDF\" (Code, Run Once for All Items). Sits after \"Save run\".\n// Builds a print-ready HTML page in your agency's theme (same for every client)\n// and the request for the runner's /pdf endpoint.\n\n// ---- Agency theme: change these lines only ----\nconst THEME = {\n  name: 'Your Agency',\n  website: 'example.com',\n  logo: '',           // https URL of your logo (leave empty for no logo)\n  brand: '#0B1F3A',    // dark band and headings\n  accent: '#2563EB',   // score ring, bars, links\n};\n// ---------------------------------------------------\n\nconst r = $('Render report').first().json;\nconst c = r.client || {};\nconst esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\nconst { brand, accent, logo } = THEME;\nconst site = String(c.domain || '').replace(/^https?:\\/\\//, '').replace(/\\/$/, '');\nconst name = c.report_name || site;\n\nconst sev = { Critical: '#B42318', High: '#C4320A', Medium: '#A15C07', Low: '#475467' };\nconst chip = s => `<span class=\"chip\" style=\"background:${sev[s] || '#475467'}\">${esc(s)}</span>`;\nconst sign = v => v == null ? '' : (v > 0 ? '+' : '') + v;\nconst fmt = n => n == null ? '—' : Number(n).toLocaleString('en-US');\nconst delta = v => v == null || v === 0 ? '' : `<span class=\"${v < 0 ? 'down' : 'up'}\">${sign(v)}</span>`;\nconst pct = v => v == null ? '' : `<span class=\"${v < 0 ? 'down' : 'up'}\">${sign(v)}%</span>`;\nconst names = { technical: 'Technical SEO', content: 'Content quality', onpage: 'On-page SEO', schema: 'Schema', performance: 'Performance', geo: 'AI search readiness', images: 'Images', local: 'Local / NAP' };\nconst date = d => { const x = new Date(String(d).slice(0, 10) + 'T00:00:00Z'); return isNaN(x) ? esc(d) : x.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }); };\n\n// Score ring\nconst R = 54, C = 2 * Math.PI * R, ov = Math.max(0, Math.min(100, Number(r.overall) || 0));\nconst ring = `<svg width=\"148\" height=\"148\" viewBox=\"0 0 148 148\">\n  <circle cx=\"74\" cy=\"74\" r=\"${R}\" fill=\"none\" stroke=\"rgba(255,255,255,.18)\" stroke-width=\"12\"/>\n  <circle cx=\"74\" cy=\"74\" r=\"${R}\" fill=\"none\" stroke=\"${accent}\" stroke-width=\"12\" stroke-linecap=\"round\"\n    stroke-dasharray=\"${(C * ov / 100).toFixed(1)} ${C.toFixed(1)}\" transform=\"rotate(-90 74 74)\"/>\n  <text x=\"74\" y=\"80\" text-anchor=\"middle\" font-size=\"40\" font-weight=\"700\" fill=\"#fff\">${ov}</text>\n  <text x=\"74\" y=\"102\" text-anchor=\"middle\" font-size=\"12\" fill=\"rgba(255,255,255,.75)\">out of 100</text></svg>`;\n\nconst counts = ['Critical', 'High', 'Medium', 'Low'].map(s => [s, r.findings.filter(f => f.severity === s).length]);\nconst bars = Object.keys(names).map(k => {\n  const v = r.categories[k];\n  return `<tr><td class=\"cat\">${names[k]}</td>\n    <td class=\"bar\"><div class=\"track\"><div class=\"fill\" style=\"width:${v == null ? 0 : Math.max(2, v)}%\"></div></div></td>\n    <td class=\"num\">${v ?? '<span class=\"muted\">n/a</span>'}</td><td class=\"num\">${r.baseline ? '' : delta(r.category_change[k])}</td></tr>`;\n}).join('');\n\nconst t = r.traffic;\nconst span = t && t.date_range ? Math.round((Date.parse(t.date_range.end) - Date.parse(t.date_range.start)) / 864e5) + 1 : null;\nconst traffic = !t ? '' : `<h2>Search traffic</h2>\n<p class=\"muted small\">${span ? 'Last ' + span + ' days' : 'Recent period'}${t.date_range ? `, ${esc(t.date_range.start)} to ${esc(t.date_range.end)}` : ''}. Changes compare with the previous report.</p>\n<div class=\"tiles\">\n  <div class=\"tile\"><b>${fmt(t.clicks)}</b><span>Search clicks ${pct(t.clicks_change_pct)}</span></div>\n  <div class=\"tile\"><b>${fmt(t.impressions)}</b><span>Impressions ${pct(t.impressions_change_pct)}</span></div>\n  <div class=\"tile\"><b>${t.ctr == null ? '—' : t.ctr + '%'}</b><span>Click-through rate</span></div>\n  <div class=\"tile\"><b>${t.position ?? '—'}</b><span>Average position</span></div>\n  <div class=\"tile\"><b>${fmt(t.sessions)}</b><span>Organic sessions ${pct(t.sessions_change_pct)}</span></div>\n</div>\n${(t.top_queries || []).length ? '<p class=\"small\"><b>Top searches by impressions:</b> ' + [...t.top_queries].sort((a, b) => (b.impressions || 0) - (a.impressions || 0)).slice(0, 6).map(q => `${esc(q.query)} <span class=\"muted\">(${fmt(q.impressions)} impr., ${fmt(q.clicks)} clicks)</span>`).join(' · ') + '</p>' : ''}`;\n\nconst changed = r.baseline\n  ? '<p>This is the first report for this site, so it sets the baseline. From the next report, this section lists new, resolved and regressed issues.</p>'\n  : `<div class=\"tiles three\"><div class=\"tile\"><b>${r.new_count}</b><span>New issues</span></div>\n     <div class=\"tile\"><b>${r.resolved.length}</b><span>Resolved</span></div>\n     <div class=\"tile\"><b>${r.regressed.length}</b><span>Categories down 5+</span></div></div>`\n    + (r.resolved.length ? '<p class=\"small\"><b>Resolved:</b> ' + r.resolved.map(f => esc(f.title)).join('; ') + '</p>' : '');\n\nconst works = Array.isArray(r.what_works) && r.what_works.length\n  ? `<h2>What's working</h2><ul class=\"works\">${r.what_works.slice(0, 6).map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : '';\n\nconst card = (f, i) => `<div class=\"card\">\n  <div class=\"card-h\">${i != null ? `<span class=\"idx\">${i + 1}</span>` : ''}${chip(f.severity)}<span class=\"title\">${esc(f.title)}</span></div>\n  <div class=\"meta\">${esc(f.id)} · ${esc(f.status)}${f.first_seen && f.first_seen !== r.run_date ? ' · open since ' + esc(date(f.first_seen)) : ''}${f.search_clicks ? ' · ' + fmt(f.search_clicks) + ' search clicks affected' : ''}</div>\n  <p><b>Evidence:</b> ${esc(f.evidence)}</p>\n  ${(f.urls || []).length ? `<p class=\"urls\">${f.urls.slice(0, 4).map(esc).join('<br>')}</p>` : ''}\n  <p><b>Fix:</b> ${esc(f.fix)}</p>\n  <table class=\"why\"><tr><td><b>Why it matters</b>${esc(f.observation)}</td><td><b>Depends on</b>${esc(f.depends_on)}</td></tr>\n  <tr><td><b>Failed if</b>${esc(f.failure_check)}</td><td><b>Early signal</b>${esc(f.leading_indicator)}</td></tr></table>\n</div>`;\n\n\n// PageSpeed Insights lab results per page\nconst psiRows = {};\nfor (const p of r.psi || []) { (psiRows[p.url] = psiRows[p.url] || {})[p.strategy] = p; }\nconst sec = ms => ms == null ? '—' : (ms / 1000).toFixed(1) + ' s';\nconst psiScore = s => s == null ? '—' : `<b style=\"color:${s >= 90 ? '#067647' : s >= 50 ? '#A15C07' : '#B42318'}\">${Math.round(s)}</b>`;\nconst opps = [...new Set((r.psi || []).flatMap(p => p.top_opportunities || []))].slice(0, 5);\nconst pagespeed = !Object.keys(psiRows).length ? '' : `<h2>Page speed (PageSpeed Insights)</h2>\n<p class=\"muted small\">Google Lighthouse lab tests. Score out of 100 (90+ good, under 50 poor). LCP is how long the main content takes to appear; under 2.5 s is good.</p>\n<table class=\"all\"><tr class=\"grp\"><td>Page</td><td>Mobile score</td><td>Mobile LCP</td><td>Desktop score</td><td>Desktop LCP</td></tr>\n${Object.entries(psiRows).map(([u, s]) => `<tr><td>${esc(u.replace(/^https?:\\/\\/[^/]+/, '') || '/')}</td><td>${s.mobile?.lab ? psiScore(s.mobile.lab.score) : 'error'}</td><td>${sec(s.mobile?.lab?.lcp_ms)}</td><td>${s.desktop?.lab ? psiScore(s.desktop.lab.score) : 'error'}</td><td>${sec(s.desktop?.lab?.lcp_ms)}</td></tr>`).join('')}</table>\n${opps.length ? `<p class=\"small\"><b>Biggest speed fixes:</b> ${opps.map(esc).join(' · ')}</p>` : ''}`;\n\n// Real-user speed (Chrome UX Report) and backlinks\nconst cx = r.crux, L = r.links;\nconst cwvVal = m => m.p75 == null ? '—' : (m.label === 'CLS' ? m.p75 : m.label === 'LCP' ? (m.p75 / 1000).toFixed(1) + ' s' : m.p75 + ' ms');\nconst cwvRate = m => m.p75 == null ? '' : m.p75 <= m.good_threshold ? '<span class=\"up\">Good</span>' : m.p75 <= m.poor_threshold ? '<span style=\"color:#A15C07;font-weight:600\">Needs work</span>' : '<span class=\"down\">Poor</span>';\nconst trendTxt = m => ({ improving: 'Improving', degrading: 'Getting worse', stable: 'Stable' }[m.trend] || 'Not enough data') + (m.change_pct && m.trend !== 'stable' ? ` (${sign(m.change_pct)}%)` : '');\nconst cwvKeys = ['largest_contentful_paint', 'interaction_to_next_paint', 'cumulative_layout_shift'];\nconst speed = !cx || cx.error || !cx.metrics ? '' : `<h2>Real-user speed</h2>\n<p class=\"muted small\">Chrome visitors on ${cx.form_factor === 'PHONE' ? 'phones' : 'all devices'}, ${cx.weeks} weeks to ${esc(cx.period_end)}. Google uses this data for its page experience signals.</p>\n<div class=\"tiles\">${cwvKeys.filter(k => cx.metrics[k]).map(k => { const m = cx.metrics[k];\n  return `<div class=\"tile\"><b>${cwvVal(m)}</b><span>${m.label} · ${cwvRate(m)}<br>${m.good_pct == null ? '' : m.good_pct + '% good visits · '}${trendTxt(m)}</span></div>`; }).join('')}</div>`;\nconst ccTxt = c => !c || c.error ? '—' : c.in_rankings ? '#' + fmt(c.pagerank_rank) : c.in_crawl ? 'Below threshold' : 'Not listed';\nconst backlinks = !L ? '' : `<h2>Backlinks</h2>\n<div class=\"tiles three\">\n  <div class=\"tile\"><b>${L.referring_domains == null ? '—' : fmt(L.referring_domains)}</b><span>Referring domains ${pct(L.referring_domains_change_pct)}</span></div>\n  <div class=\"tile\"><b>${L.links_sampled == null ? '—' : fmt(L.links_sampled)}</b><span>Links sampled (Bing)</span></div>\n  <div class=\"tile\"><b>${ccTxt(L.commoncrawl)}</b><span>Authority rank (Common Crawl)</span></div>\n</div>\n${L.top_referring_domains.length ? `<table class=\"all\"><tr class=\"grp\"><td>Top linking sites</td><td>Links</td><td>Top anchor texts</td><td>Links</td></tr>${\n  Array.from({ length: Math.min(8, Math.max(L.top_referring_domains.length, L.top_anchors.length)) }, (_, i) => {\n    const a = L.top_referring_domains[i], b = L.top_anchors[i];\n    return `<tr><td>${a ? esc(a.name) : ''}</td><td>${a ? a.links : ''}</td><td>${b ? esc(b.name) : ''}</td><td>${b ? b.links : ''}</td></tr>`;\n  }).join('')}</table>` : (L.commoncrawl?.note ? `<p class=\"small muted\">${esc(L.commoncrawl.note)}</p>` : '')}`;\n\nconst groups = { ...names, offpage: 'Backlinks', traffic: 'Search traffic' };\nconst rows = Object.keys(groups).map(k => {\n  const list = r.findings.filter(f => f.category === k);\n  return list.length ? `<tr class=\"grp\"><td colspan=\"3\">${groups[k]}</td></tr>` + list.map(f =>\n    `<tr><td>${chip(f.severity)}</td><td>${esc(f.title)}<div class=\"meta\">${esc((f.urls || [])[0] || '')}</div></td><td class=\"meta\">${esc(f.status)}</td></tr>`).join('') : '';\n}).join('');\n\nconst limits = [\n  `${r.pages_checked} pages checked; the sitemap lists ${r.sitemap_count} (server HTML plus Chromium for JavaScript-built pages).`,\n  `Lab speed tests from PageSpeed Insights on ${new Set((r.psi || []).filter(p => p.lab).map(p => p.url)).size} pages (${(r.psi || []).filter(p => p.lab).length} tests, mobile and desktop).`,\n  cx && !cx.error ? `Real-user speed from the Chrome UX Report (${cx.form_factor === 'PHONE' ? 'phones' : 'all devices'}, ${cx.weeks} weeks to ${cx.period_end}).`\n    : (cx ? 'No real-user speed data: ' + cx.error : 'Real-user speed data is turned off.'),\n  t ? 'Search Console and Google Analytics connected (Search Console data ends 3 days before the run).' : 'No Search Console or Google Analytics data for this site yet.',\n  ...(r.analytics_errors || []).map(e => 'Google data problem: ' + e),\n  !L || !L.bing_status || L.bing_status === 'not_configured' ? 'No Bing backlink data (site not connected to Bing Webmaster Tools).'\n    : (L.bing_status === 'error' ? 'Bing backlink data unavailable: ' + L.bing_error\n      : `Backlinks from Bing Webmaster Tools (${L.links_sampled} links sampled${L.bing_status === 'partial' ? ', partial list' : ''}).`),\n  L?.commoncrawl && !L.commoncrawl.error ? `Domain authority from Common Crawl's web graph (${L.commoncrawl.release}, updated quarterly).` : 'No Common Crawl authority data this run.'\n];\n\nconst html = `<!doctype html><html><head><meta charset=\"utf-8\">\n<link href=\"https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap\" rel=\"stylesheet\">\n<style>\n@page { size: A4; margin: 14mm 14mm 16mm; }\n* { box-sizing: border-box; }\nbody { margin: 0; font: 10.5pt/1.5 Inter, 'Liberation Sans', Arial, sans-serif; color: #1D2939; }\nh2 { font-size: 14pt; color: ${brand}; margin: 22px 0 8px; padding-bottom: 4px; border-bottom: 2px solid ${accent}; break-after: avoid; }\np { margin: 4px 0; }\n.muted { color: #667085; } .small { font-size: 9pt; }\n.up { color: #067647; font-weight: 600; } .down { color: #B42318; font-weight: 600; }\n.cover { background: ${brand}; color: #fff; border-radius: 10px; padding: 22px 24px; display: flex; gap: 22px; align-items: center; }\n.cover .left { flex: 1; }\n.logo { background: #fff; border-radius: 8px; padding: 8px 12px; display: inline-block; margin-bottom: 14px; }\n.logo img { height: 34px; display: block; }\n.kicker { font-size: 8.5pt; letter-spacing: .12em; text-transform: uppercase; opacity: .75; }\n.cover h1 { font-size: 22pt; margin: 4px 0 6px; line-height: 1.2; }\n.cover .sub { opacity: .85; font-size: 10pt; }\n.cover .change { margin-top: 10px; display: inline-block; background: rgba(255,255,255,.14); border-radius: 20px; padding: 3px 12px; font-size: 9.5pt; }\n.sev { display: flex; gap: 8px; margin: 14px 0 4px; }\n.sev div { flex: 1; border: 1px solid #EAECF0; border-radius: 8px; padding: 8px 10px; }\n.sev b { font-size: 16pt; display: block; line-height: 1.1; }\n.summary { background: #F9FAFB; border-left: 4px solid ${accent}; padding: 10px 14px; border-radius: 0 8px 8px 0; margin-top: 12px; }\ntable { border-collapse: collapse; width: 100%; }\n.scores td { padding: 5px 6px; border-bottom: 1px solid #F2F4F7; }\n.scores .cat { width: 34%; } .scores .num { width: 9%; text-align: right; font-weight: 600; }\n.track { background: #EEF2F6; border-radius: 6px; height: 9px; } .fill { background: ${accent}; height: 9px; border-radius: 6px; }\n.tiles { display: flex; gap: 8px; margin: 8px 0; } .tile { flex: 1; border: 1px solid #EAECF0; border-radius: 8px; padding: 8px 10px; }\n.tile b { display: block; font-size: 14pt; color: ${brand}; } .tile span { font-size: 8.5pt; color: #475467; }\n.chip { color: #fff; font-size: 7.5pt; font-weight: 700; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }\n.card { border: 1px solid #EAECF0; border-radius: 8px; padding: 10px 12px; margin: 8px 0; break-inside: avoid; }\n.card-h { display: flex; align-items: center; gap: 8px; }\n.card .title { font-weight: 600; font-size: 11pt; }\n.idx { background: ${brand}; color: #fff; border-radius: 50%; width: 20px; height: 20px; font-size: 9pt; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }\n.meta { font-size: 8pt; color: #667085; font-family: 'DejaVu Sans Mono', monospace; margin: 2px 0 4px; word-break: break-all; }\n.urls { font-size: 8.5pt; color: ${accent}; word-break: break-all; }\n.why { margin-top: 6px; font-size: 8.5pt; color: #475467; } .why td { width: 50%; vertical-align: top; padding: 4px 6px; background: #F9FAFB; border: 2px solid #fff; }\n.why b { display: block; color: #344054; font-size: 7.5pt; text-transform: uppercase; letter-spacing: .05em; }\n.all td { padding: 5px 6px; border-bottom: 1px solid #F2F4F7; vertical-align: top; font-size: 9.5pt; } .all tr { break-inside: avoid; }\n.all .grp td { background: #F2F4F7; font-weight: 700; color: ${brand}; }\n.works li { margin: 2px 0; }\n.page-break { break-before: page; }\n.keep { break-inside: avoid; }\n</style></head><body>\n<div class=\"cover\"><div class=\"left\">\n  ${logo ? `<div class=\"logo\"><img src=\"${esc(logo)}\" alt=\"\"></div>` : ''}\n  <div class=\"kicker\">Monthly SEO audit by ${esc(THEME.name)} · ${esc(site)}</div>\n  <h1>${esc(name)}</h1>\n  <div class=\"sub\">${date(r.run_date)} · ${r.pages_checked} pages checked</div>\n  <div class=\"change\">${r.baseline ? 'Baseline report' : `${sign(r.overall_change) || '±0'} points vs ${date(r.previous_date)}`}</div>\n</div>${ring}</div>\n<div class=\"sev\">${counts.map(([s, n]) => `<div><b style=\"color:${sev[s]}\">${n}</b><span class=\"small muted\">${s}</span></div>`).join('')}</div>\n<div class=\"summary\">${esc(r.summary)}</div>\n<h2>Category scores</h2><table class=\"scores\">${bars}</table>\n<div class=\"keep\">${traffic}</div>\n<div class=\"keep\">${pagespeed}</div>\n<div class=\"keep\">${speed}</div>\n<div class=\"keep\">${backlinks}</div>\n<h2>What changed since the last report</h2>${changed}\n${works}\n<div class=\"page-break\"></div>\n<h2>Top 10 actions</h2>${r.top10.map(card).join('')}\n<h2>All findings</h2><table class=\"all\">${rows}</table>\n<h2>Limits of this run</h2><ul class=\"small muted\">${limits.map(l => `<li>${esc(l)}</li>`).join('')}</ul>\n</body></html>`;\n\nconst filename = `${String(c.client_id || 'seo').replace(/[^a-z0-9_-]/gi, '')}-seo-report-${String(r.run_date).slice(0, 10)}.pdf`;\nreturn [{ json: { pdf_request: { html, filename, footer: `${name} · ${date(r.run_date)} · Prepared by ${THEME.name} · ${THEME.website}` } } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2464,
+        96
+      ],
+      "id": "4e4a8534-2940-4b88-838d-e65bb4346311",
+      "name": "Build PDF"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://seo-runner:8088/pdf",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.pdf_request) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "report_pdf"
+            }
+          },
+          "timeout": 180000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2688,
+        96
+      ],
+      "id": "70cfe396-0d97-4cc4-bd4c-6e956b56f602",
+      "name": "Make PDF",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "SEO Runner"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Test client",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Test client": {
+      "main": [
+        [
+          {
+            "node": "Extract facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get last run": {
+      "main": [
+        [
+          {
+            "node": "Get checks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get checks": {
+      "main": [
+        [
+          {
+            "node": "Build claude request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract facts": {
+      "main": [
+        [
+          {
+            "node": "Get last run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build claude request": {
+      "main": [
+        [
+          {
+            "node": "Ask Claude",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Claude": {
+      "main": [
+        [
+          {
+            "node": "Read Claude Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Claude Reply": {
+      "main": [
+        [
+          {
+            "node": "Score and compare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score and compare": {
+      "main": [
+        [
+          {
+            "node": "Render report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save run": {
+      "main": [
+        [
+          {
+            "node": "Build PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Extract facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render report": {
+      "main": [
+        [
+          {
+            "node": "Save run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build PDF": {
+      "main": [
+        [
+          {
+            "node": "Make PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make PDF": {
+      "main": [
+        [
+          {
+            "node": "Send an Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "tags": []
+}
